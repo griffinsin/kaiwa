@@ -7,16 +7,36 @@ Mac 上的日语会话打字程序，用系统日语输入法把例句整句打�
 
 由网页版「日语会话打字」（`~/dev/kid-game-project/site/games/nihongo/`）衍生，对话数据和比对规则与它相同。
 
-## 编译和安装
+## 安装
 
-需要 macOS 13 以上和 Xcode（用到 `swiftc`），没有第三方依赖。
+需要 macOS 13 以上，以及 Xcode 或 Xcode 命令行工具（编译时用到 `swiftc`）。没有第三方依赖。
+
+**用 Homebrew**
+
+```bash
+brew install griffinsin/kaiwa/kaiwa
+```
+
+```bash
+kaiwa
+```
+
+brew 会下载源码在本机编译，装好后用 `kaiwa` 命令启动。程序包在 `$(brew --prefix)/opt/kaiwa/Kaiwa.app`，不在「应用程序」文件夹里；想在访达里点开，可以自己建一个链接：
+
+```bash
+ln -sf "$(brew --prefix)/opt/kaiwa/Kaiwa.app" /Applications/Kaiwa.app
+```
+
+**从源码编译**
 
 ```bash
 ./build.sh            # 只编译，产物在 build/Kaiwa.app
 ./build.sh --install  # 编译，装到 ~/Applications 并重新启动
 ```
 
-用的是本机临时签名（ad-hoc），只保证在编译它的电脑上直接运行。
+两种方式都是在本机编译、本机临时签名（ad-hoc），所以不会被系统拦下，也不需要开发者账号。编译好的程序只保证在编译它的电脑上直接运行。
+
+发新版的步骤见最后的「发布」一节。
 
 ## 使用
 
@@ -75,7 +95,7 @@ Mac 上的日语会话打字程序，用系统日语输入法把例句整句打�
 - 界面 → 外壳：`webkit.messageHandlers.app.postMessage({ type })`，`type` 有 `menu`（场景目录、徽标和复习句数，给右键菜单用）、`state`（当前进度）、`data`（练习记录）、`hide`（收起）、`toggle`（切换模式）。
 - 外壳 → 界面：启动前注入 `window.SAVED`（上次的进度）、`window.DATA`（练习记录）和 `window.MODE`（上次的模式）；之后调用 `window.kaiwa` 的 `focus`、`keepCaret`、`open`、`mode`、`flip`、`fontSize`。
 
-**状态**存在 `UserDefaults`，可以用 `defaults read local.kaiwa` 查看，和网页版不同步：
+**状态**存在 `UserDefaults`，可以用 `defaults read io.github.griffinsin.kaiwa` 查看，和网页版不同步：
 
 - `state`：上次练到哪，每次按键都存。包括这一轮是对话还是复习、打完的句子、用过提示的句子、出错次数。
 - `data`：练习记录，结算时才存。`progress` 是「对话编号 → 练完几次、有没有无提示练完过」，`review` 是「句子编号 → 用提示的次数」，`favs` 是「句子编号 → 收藏的时间」。格式和网页版的一样，句子编号是「对话编号:句子序号」，比如 `r2:1`。**在网页版删句或调换句子顺序会让编号错位**。
@@ -127,3 +147,16 @@ Mac 上的日语会话打字程序，用系统日语输入法把例句整句打�
 - 打完一句后的 0.25 秒里打的字会被清掉（网页版也一样），手打一般碰不到。
 - 普通窗口的字号现在固定是 16。
 - 与网页版同步进度。
+
+## 发布
+
+公式在另一个仓库 `griffinsin/homebrew-kaiwa` 的 `Formula/kaiwa.rb`。发新版：
+
+1. 改 `build.sh` 里的 `CFBundleShortVersionString`，提交。
+2. 打标签并推送，比如 `git tag v0.1.1 && git push origin main v0.1.1`。
+3. 算新源码包的校验值：`curl -sL https://github.com/griffinsin/kaiwa/archive/refs/tags/v0.1.1.tar.gz | shasum -a 256`。
+4. 把公式里的 `url` 和 `sha256` 改成新的，提交并推送。
+
+## 许可
+
+MIT，见 `LICENSE`。
