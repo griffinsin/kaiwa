@@ -1,5 +1,6 @@
-// Kaiwa：两行高的日语会话打字小窗。界面和比对在网页里（kaiwa.html / kaiwa.js），
-// 这里只管窗口、全局快捷键、输入法切换、右键菜单和保存状态。
+// Kaiwa：日语会话打字。有两种模式：两行高的小窗，和显示整段对话的普通窗口。
+// 界面和比对在网页里（kaiwa.html / kaiwa.js），两种模式共用同一个网页，切换时把它挪到另一个窗口里。
+// 这里只管窗口、全局快捷键、输入法切换、菜单和保存状态。
 import AppKit
 import Carbon.HIToolbox
 import WebKit
@@ -13,8 +14,11 @@ final class Panel: NSPanel {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, NSMenuDelegate {
   let defaults = UserDefaults.standard
-  var panel: Panel!
+  var panel: Panel!      // 小窗
+  var window: NSWindow!  // 普通窗口
   var web: WKWebView!
+  var modeItem: NSMenuItem!
+  var switching = false  // 正在切换模式：这期间旧窗口失去焦点不算「收起」
   var groups: [[String: Any]] = []
   var currentTitle = ""
   var previousSource: TISInputSource?
@@ -24,26 +28,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
   var fontSize: Int { defaults.object(forKey: "fontSize") as? Int ?? 13 }
   var opacity: Double { defaults.object(forKey: "opacity") as? Double ?? 0.85 }
   var panelHeight: CGFloat { CGFloat(fontSize) * 1.45 * 2 + 10 }
+  var isWindow: Bool { defaults.string(forKey: "mode") == "window" }
+  var active: NSWindow { isWindow ? window : panel }
+  var toggleTitle: String { isWindow ? "切换到小窗（⌘↩）" : "切换到普通窗口（⌘↩）" }
 
   func applicationDidFinishLaunching(_ note: Notification) {
-    buildMainMenu()
+    buildWeb()
     buildPanel()
+    buildWindow()
+    active.contentView = web
+    buildMainMenu()
     registerHotKey()
     installMouseMonitor()
-    showPanel()
+    show()
   }
 
   func applicationWillTerminate(_ note: Notification) { restoreSource() }
 
-  // 点 Dock 图标，或再打开一次程序，都叫出小窗
+  // 点 Dock 图标，或再打开一次程序，都叫出窗口
   func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
-    showPanel()
+    show()
     return false
   }
 
-  // 顶部菜单：退出，以及拷贝粘贴的快捷键
+  // 顶部菜单：退出，拷贝粘贴的快捷键，切换模式
   func buildMainMenu() {
-    let main = NSMenu(), appMenu = NSMenu(), edit = NSMenu(title: "编辑")
+    let main = NSMenu(), appMenu = NSMenu(), edit = NSMenu(title: "编辑"), win = NSMenu(title: "窗口")
     add(appMenu, "退出 Kaiwa", #selector(quit), nil).keyEquivalent = "q"
     for (title, action, key) in [("撤销", Selector(("undo:")), "z"), ("剪切", #selector(NSText.cut(_:)), "x"),
                                  ("拷贝", #selector(NSText.copy(_:)), "c"), ("粘贴", #selector(NSText.paste(_:)), "v"),
@@ -52,10 +62,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
     main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = appMenu
     main.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
+    // ⌘↩ 不设成菜单快捷键：由网页接收，这样输入法变换中按下不会切换
+    modeItem = add(win, toggleTitle, #selector(toggleMode), nil)
+    add(win, "收起", #selector(hideFromMenu), nil).keyEquivalent = "w"
+    main.addItem(withTitle: "窗口", action: nil, keyEquivalent: "").submenu = win
     NSApp.mainMenu = main
   }
 
   // ---------- 窗口 ----------
+  func buildWeb() {
+    let config = WKWebViewConfiguration()
+    let state = defaults.string(forKey: "state") ?? "{}"
+    config.userContentController.addUserScript(WKUserScript(
+      source: "window.SAVED = \(state); window.MODE = '\(isWindow ? "window" : "mini")';",
+      injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    config.userContentController.add(self, name: "app")
+    web = WKWebView(frame: .zero, configuration: config)
+    let res = Bundle.main.resourceURL!
+    web.loadFileURL(res.appendingPathComponent("kaiwa.html"), allowingReadAccessTo: res)
+  }
+
   func buildPanel() {
     // nonactivatingPanel：小窗接收键盘时，原来的程序仍是当前程序，隐藏后焦点自然回去
     panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 420, height: panelHeight),
@@ -68,21 +94,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     panel.delegate = self
     panel.title = "Kaiwa"
 
-    let config = WKWebViewConfiguration()
-    let state = defaults.string(forKey: "state") ?? "{}"
-    config.userContentController.addUserScript(WKUserScript(
-      source: "window.SAVED = \(state);", injectionTime: .atDocumentStart, forMainFrameOnly: true))
-    config.userContentController.add(self, name: "app")
-    web = WKWebView(frame: .zero, configuration: config)
-    panel.contentView = web
-    let res = Bundle.main.resourceURL!
-    web.loadFileURL(res.appendingPathComponent("kaiwa.html"), allowingReadAccessTo: res)
-
     let area = NSScreen.main?.visibleFrame ?? .zero
     panel.setFrameOrigin(NSPoint(x: area.maxX - 440, y: area.minY + 120))
     panel.setFrameUsingName("panel")
     panel.setFrameAutosaveName("panel")
     applyHeight()
+  }
+
+  func buildWindow() {
+    window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 520),
+                      styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.minSize = NSSize(width: 520, height: 300)
+    window.delegate = self
+    window.title = "Kaiwa"
+    window.center()
+    window.setFrameUsingName("window")
+    window.setFrameAutosaveName("window")
   }
 
   func applyHeight() {
@@ -93,21 +121,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     panel.setFrame(f, display: true)
   }
 
-  func showPanel() {
+  // 叫出当前模式的窗口。小窗不激活本程序，普通窗口照常激活
+  func show() {
     if NSApp.isHidden { NSApp.unhideWithoutActivation() }
-    if !panel.isVisible { previousSource = TISCopyCurrentKeyboardInputSource().takeRetainedValue() }
-    panel.makeKeyAndOrderFront(nil)
-    panel.makeFirstResponder(web)
+    if isWindow { NSApp.activate(ignoringOtherApps: true) }
+    active.makeKeyAndOrderFront(nil)
+    active.makeFirstResponder(web)
     web.evaluateJavaScript("window.kaiwa && kaiwa.focus()")
-    selectJapanese()
+    enterJapanese()
   }
 
-  func hidePanel() {
-    guard panel.isVisible else { return }
-    panel.orderOut(nil)
+  func hide(_ w: NSWindow) {
+    guard w.isVisible else { return }
+    w.orderOut(nil)
     restoreSource()
-    // 从 Dock 打开时本程序是当前程序，要让位，焦点才会回到原来的程序
+    // 本程序是当前程序时（普通窗口，或从 Dock 打开的小窗）要让位，焦点才会回到原来的程序
     if NSApp.isActive { NSApp.hide(nil) }
+  }
+
+  // 两种模式互换：网页挪到另一个窗口，练习状态都在网页里，不用另外保存
+  func setMode(window on: Bool) {
+    guard on != isWindow, !switching else { return }
+    switching = true
+    // 网页一离开窗口，输入行的光标就丢了，所以先让网页记下来，show() 里的 kaiwa.focus() 再放回去
+    web.evaluateJavaScript("kaiwa.keepCaret()") { [self] _, _ in
+      let old = active
+      defaults.set(on ? "window" : "mini", forKey: "mode")
+      old.contentView = NSView()
+      active.contentView = web
+      web.evaluateJavaScript("kaiwa.mode('\(on ? "window" : "mini")')")
+      modeItem.title = toggleTitle
+      old.orderOut(nil)
+      switching = false
+      show()
+      updateFlip()
+    }
   }
 
   // 输入法的选词框高约 140 点：下方放得下就弹在下面，放不下就弹在上面。
@@ -119,12 +167,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
   func updateFlip() { web.evaluateJavaScript("window.kaiwa && kaiwa.flip(\(flipped))") }
   func windowDidMove(_ note: Notification) { updateFlip() }
 
-  // 点到别的窗口就收起
+  // 失去焦点：小窗收起；普通窗口留着，只把输入法换回去
   func windowDidResignKey(_ note: Notification) {
-    if !menuOpen { hidePanel() }
+    if menuOpen || switching { return }
+    if note.object as? NSWindow === panel { hide(panel) } else { restoreSource() }
+  }
+
+  // 切回普通窗口时再切到日语输入法（小窗每次都是经 show() 叫出的，不用这里管）
+  func windowDidBecomeKey(_ note: Notification) {
+    if note.object as? NSWindow === window { enterJapanese() }
+  }
+
+  // 普通窗口的关闭按钮只收起窗口，程序继续运行，快捷键仍有效
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    hide(sender)
+    return false
   }
 
   // ---------- 输入法：出现时切到系统日语罗马字输入，收起时换回原来的 ----------
+  func enterJapanese() {
+    if previousSource == nil { previousSource = TISCopyCurrentKeyboardInputSource().takeRetainedValue() }
+    selectJapanese()
+  }
+
   func selectJapanese() {
     let filter = [kTISPropertyInputSourceID as String: japaneseSourceID] as CFDictionary
     guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource],
@@ -143,7 +208,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
     InstallEventHandler(GetApplicationEventTarget(), { _, _, data in
       let me = Unmanaged<AppDelegate>.fromOpaque(data!).takeUnretainedValue()
-      if me.panel.isVisible && me.panel.isKeyWindow { me.hidePanel() } else { me.showPanel() }
+      let w = me.active
+      if w.isVisible && w.isKeyWindow { me.hide(w) } else { me.show() }
       return noErr
     }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
     let status = RegisterEventHotKey(UInt32(kVK_ANSI_J), UInt32(controlKey | optionKey),
@@ -151,15 +217,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     if status != noErr { NSLog("Kaiwa: 注册快捷键失败 \(status)") }
   }
 
-  // ---------- 鼠标：拖例句那行移动窗口，右键出菜单 ----------
+  // ---------- 鼠标：右键出菜单；小窗里拖例句那行移动窗口 ----------
   func installMouseMonitor() {
     NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-      guard let self, event.window === self.panel else { return event }
+      guard let self, let w = event.window, w === self.panel || w === self.window else { return event }
+      let p = event.locationInWindow
       if event.type == .rightMouseDown {
+        if p.y > w.contentLayoutRect.maxY { return event } // 标题栏的右键留给系统
         self.showMenu()
         return nil
       }
-      let p = event.locationInWindow, size = self.panel.frame.size
+      guard w === self.panel else { return event }
+      let size = self.panel.frame.size
       let onEdge = p.x < 5 || p.x > size.width - 5 // 留给左右拉宽
       let onLine = (p.y > size.height / 2) != self.flipped // 例句那一行
       if onLine && !onEdge {
@@ -191,8 +260,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
       add(alpha, "\(v)%", #selector(setOpacity), v).state = Int((opacity * 100).rounded()) == v ? .on : .off
     }
     for v in [11, 12, 13, 15, 17] { add(size, "\(v)", #selector(setFontSize), v).state = fontSize == v ? .on : .off }
-    menu.addItem(withTitle: "不透明度", action: nil, keyEquivalent: "").submenu = alpha
-    menu.addItem(withTitle: "字号", action: nil, keyEquivalent: "").submenu = size
+    if !isWindow { // 这两项只管小窗
+      menu.addItem(withTitle: "不透明度", action: nil, keyEquivalent: "").submenu = alpha
+      menu.addItem(withTitle: "字号", action: nil, keyEquivalent: "").submenu = size
+    }
+    add(menu, toggleTitle, #selector(toggleMode), nil)
     add(menu, "收起（⌃⌥J）", #selector(hideFromMenu), nil)
     add(menu, "退出", #selector(quit), nil)
     menuOpen = true
@@ -222,14 +294,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     applyHeight()
     web.evaluateJavaScript("kaiwa.fontSize(\(fontSize))")
   }
-  @objc func hideFromMenu() { hidePanel() }
+  @objc func hideFromMenu() { hide(active) }
+  @objc func toggleMode() { setMode(window: !isWindow) }
   @objc func quit() { NSApp.terminate(nil) }
 
   // ---------- 网页发来的消息 ----------
   func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
     guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
     switch type {
-    case "hide": hidePanel()
+    case "hide": hide(active)
+    case "toggle": toggleMode()
     case "menu":
       groups = body["groups"] as? [[String: Any]] ?? []
       web.evaluateJavaScript("kaiwa.fontSize(\(fontSize))")
