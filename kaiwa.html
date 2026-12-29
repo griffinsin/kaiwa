@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Kaiwa</title>
+  <style>
+    :root { --fs: 13px; --ink: #55555a; --soft: #9a9aa0; --bg: #f4f4f5; color-scheme: light dark; }
+    @media (prefers-color-scheme: dark) { :root { --ink: #b4b4ba; --soft: #77777d; --bg: #242426; } }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
+    body { display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 0 9px;
+      font: var(--fs)/1.45 "Hiragino Sans", -apple-system, sans-serif; color: var(--ink); cursor: default; user-select: none; -webkit-user-select: none; }
+    body.flip { flex-direction: column-reverse; }
+    /* 句子比窗口长时横向滚动，正在打的词始终看得见 */
+    #line { white-space: nowrap; overflow: hidden; }
+    #line rt { display: none; }
+    #line .ok { color: var(--soft); opacity: 0.6; }
+    #line .word-cur { text-decoration: underline; text-decoration-color: var(--soft); text-underline-offset: 3px; }
+    #who { color: var(--soft); }
+    #row { display: flex; align-items: center; gap: 8px; }
+    #in { flex: 1; min-width: 80px; font: inherit; color: var(--ink); background: none; border: none; outline: none; padding: 0; }
+    #in.bad { color: #b0605f; }
+    #hint { color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 70%; }
+    #hint:empty { display: none; }
+  </style>
+</head>
+<body>
+  <div id="line"><span id="who"></span><span id="ja"></span></div>
+  <div id="row"><input id="in" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" lang="ja" /><span id="hint"></span></div>
+  <script src="romaji.js"></script>
+  <script src="dialogues.js"></script>
+  <script src="variants.js"></script>
+  <script src="match.js"></script>
+  <script src="kaiwa.js"></script>
+</body>
+</html>
