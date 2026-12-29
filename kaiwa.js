@@ -29,6 +29,7 @@ function toggleFav(key) {
   saveData();
   render();
   badges();
+  postMenu();
 }
 const starHtml = (key) => `<button class="star${key in data.favs ? " on" : ""}" data-fav="${key}" title="${key in data.favs ? "取消收藏" : "收藏这句"}">${key in data.favs ? "★" : "☆"}</button>`;
 
@@ -228,7 +229,7 @@ function badges() {
 // 小窗的右键菜单是外壳画的，把同样的内容发过去
 function postMenu() {
   const badge = (id) => { const r = data.progress[id]; return !r ? "" : r.clean ? `　✓ ${r.plays} 次` : `　${r.plays} 次`; };
-  post({ type: "menu", review: pickedKeys("review").length, groups: GROUPS.map((g) => ({ name: g, scenes: ORDERED.filter((s) => s.group === g)
+  post({ type: "menu", fav: pickedKeys("fav").length, review: pickedKeys("review").length, groups: GROUPS.map((g) => ({ name: g, scenes: ORDERED.filter((s) => s.group === g)
     .map((s) => ({ name: s.name, dialogues: s.dialogues.map((d) => ({ id: d.id, title: d.title + badge(d.id) })) })) })) });
 }
 

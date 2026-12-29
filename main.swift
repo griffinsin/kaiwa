@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
   var modeItem: NSMenuItem!
   var switching = false  // 正在切换模式：这期间旧窗口失去焦点不算「收起」
   var groups: [[String: Any]] = []
-  var reviewCount = 0    // 「需要复习」里有几句
+  var favCount = 0, reviewCount = 0 // 「收藏的句子」「需要复习」里各有几句
   var currentTitle = ""
   var previousSource: TISInputSource?
   var menuOpen = false
@@ -246,7 +246,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     let menu = NSMenu()
     menu.addItem(withTitle: currentTitle, action: nil, keyEquivalent: "")
     menu.addItem(.separator())
-    if reviewCount > 0 { add(menu, "需要复习（\(reviewCount) 句）", #selector(openDialogue), "review") }
+    // 这两项一直显示；没有句子时不能点
+    for (title, id, n) in [("★ 收藏的句子", "fav", favCount), ("需要复习", "review", reviewCount)] {
+      if n > 0 { add(menu, "\(title)（\(n) 句）", #selector(openDialogue), id) }
+      else { menu.addItem(withTitle: "\(title)（0 句）", action: nil, keyEquivalent: "") }
+    }
+    menu.addItem(.separator())
     for g in groups {
       let scenes = NSMenu()
       for s in g["scenes"] as? [[String: Any]] ?? [] {
@@ -310,6 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     case "toggle": toggleMode()
     case "menu":
       groups = body["groups"] as? [[String: Any]] ?? []
+      favCount = body["fav"] as? Int ?? 0
       reviewCount = body["review"] as? Int ?? 0
       web.evaluateJavaScript("kaiwa.fontSize(\(fontSize))")
       updateFlip()
