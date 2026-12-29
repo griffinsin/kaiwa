@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
   var modeItem: NSMenuItem!
   var switching = false  // 正在切换模式：这期间旧窗口失去焦点不算「收起」
   var groups: [[String: Any]] = []
+  var reviewCount = 0    // 「需要复习」里有几句
   var currentTitle = ""
   var previousSource: TISInputSource?
   var menuOpen = false
@@ -72,9 +73,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
   // ---------- 窗口 ----------
   func buildWeb() {
     let config = WKWebViewConfiguration()
+    // state：上次练到哪（每次按键都存）；data：练习记录（结算时才存）
     let state = defaults.string(forKey: "state") ?? "{}"
+    let data = defaults.string(forKey: "data") ?? "{}"
     config.userContentController.addUserScript(WKUserScript(
-      source: "window.SAVED = \(state); window.MODE = '\(isWindow ? "window" : "mini")';",
+      source: "window.SAVED = \(state); window.DATA = \(data); window.MODE = '\(isWindow ? "window" : "mini")';",
       injectionTime: .atDocumentStart, forMainFrameOnly: true))
     config.userContentController.add(self, name: "app")
     web = WKWebView(frame: .zero, configuration: config)
@@ -243,6 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     let menu = NSMenu()
     menu.addItem(withTitle: currentTitle, action: nil, keyEquivalent: "")
     menu.addItem(.separator())
+    if reviewCount > 0 { add(menu, "需要复习（\(reviewCount) 句）", #selector(openDialogue), "review") }
     for g in groups {
       let scenes = NSMenu()
       for s in g["scenes"] as? [[String: Any]] ?? [] {
@@ -306,12 +310,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     case "toggle": toggleMode()
     case "menu":
       groups = body["groups"] as? [[String: Any]] ?? []
+      reviewCount = body["review"] as? Int ?? 0
       web.evaluateJavaScript("kaiwa.fontSize(\(fontSize))")
       updateFlip()
-    case "state":
-      currentTitle = body["title"] as? String ?? ""
-      if let data = try? JSONSerialization.data(withJSONObject: body) {
-        defaults.set(String(decoding: data, as: UTF8.self), forKey: "state")
+    case "state", "data":
+      if type == "state" { currentTitle = body["title"] as? String ?? "" }
+      if let json = try? JSONSerialization.data(withJSONObject: body) {
+        defaults.set(String(decoding: json, as: UTF8.self), forKey: type)
       }
     default: break
     }
