@@ -13,25 +13,22 @@ const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math
 setContent(window.CONTENT);
 
 // ---------- 学习记录 ----------
-// favs：句子 id → 收藏的时间。手动收藏的，只有自己取消才移出
-// review：句子 id → 用提示的次数。用过提示的句子记进来，之后不用提示打对一次就移出
-// progress：对话 id → { plays 练完几次, clean 有没有不用提示练完过 }
-// 句子 id 是内容库里每句的 UUID。格式和网页版的一样，导入导出的就是这三样
-const { favs = {}, review = {}, progress = {} } = window.DATA || {};
-const data = { favs, review, progress };
+// 收藏、需要复习、每段练完几次。格式和怎么改都在 records.js，和网页版共用；导入导出的就是它
+const data = { ...Records.empty(), ...(window.DATA || {}) };
 const saveData = () => post({ type: "data", data });
-// 收藏、需要复习这两组挑出来的句子。内容库里已经删掉的句子不算
+// 收藏、需要复习这两组挑出来的句子
 const PICKED = { fav: { title: "收藏的句子", heading: "★ 收藏的句子", from: "favs" }, review: { title: "需要复习", heading: "需要复习", from: "review" } };
-const pickedIds = (kind) => Object.keys(data[PICKED[kind].from]).filter((id) => FIND[id]);
+const pickedIds = (kind) => Records.ids(data, PICKED[kind].from);
+const isFav = (id) => Records.isFav(data, id);
 
 function toggleFav(id) {
-  if (id in data.favs) delete data.favs[id]; else data.favs[id] = Date.now();
+  Records.toggleFav(data, id);
   saveData();
   render();
   badges();
   postMenu();
 }
-const starHtml = (id) => `<button class="star${id in data.favs ? " on" : ""}" data-fav="${id}" title="${id in data.favs ? "取消收藏" : "收藏这句"}">${id in data.favs ? "★" : "☆"}</button>`;
+const starHtml = (id) => `<button class="star${isFav(id) ? " on" : ""}" data-fav="${id}" title="${isFav(id) ? "取消收藏" : "收藏这句"}">${isFav(id) ? "★" : "☆"}</button>`;
 
 // ---------- 一轮练习 ----------
 // set：正在练的一组句子。一段对话（set.d 是那段对话），或者收藏的句子、需要复习（顺序打乱）
@@ -175,16 +172,7 @@ function nextLine() {
 // 最后一句打完的那一刻就记下来（不等结算显示出来）。
 // 这样存下来的练习现场里「每句都打完了」一定表示「已经记过」，重开时不会重复记
 function record() {
-  if (set.d) {
-    const r = data.progress[set.id] || { plays: 0, clean: false };
-    r.plays++;
-    r.clean = r.clean || hinted.size === 0;
-    data.progress[set.id] = r;
-  }
-  set.lines.forEach(({ id }) => {
-    if (hinted.has(id)) data.review[id] = (data.review[id] || 0) + 1;
-    else delete data.review[id];
-  });
+  Records.settle(data, set.d ? set.id : null, set.lines.map((l) => l.id), hinted);
   saveData();
   badges();
   postMenu();
@@ -367,24 +355,21 @@ function setMode(m) {
 // ---------- 学习记录的导出和导入 ----------
 // 规则在 records.js，和网页版共用。选文件、读写文件由外壳做，这边只出内容、收内容
 function recordsForExport() {
-  const file = exportRecords(data);
-  const n = (o) => Object.keys(o).length;
-  return { name: recordsFileName(), text: JSON.stringify(file, null, 1),
-    summary: `收藏 ${n(file.favs)} 句，需要复习 ${n(file.review)} 句，练过的对话 ${n(file.progress)} 段` };
+  return { name: Records.fileName(), text: JSON.stringify(Records.export(data), null, 1), summary: Records.counts(data) };
 }
 // 返回 "newer" 表示文件是按更新的内容导出的：外壳会先去同步内容，再带着 last 调一次
 function importRecords(text, last) {
   const say = (msg) => { flash = msg; render(); };
   let file;
   try { file = JSON.parse(text); } catch { return say("这不是学习记录的导出文件"); }
-  const problem = recordsFileProblem(file);
+  const problem = Records.problem(file);
   if (problem) return say(problem);
   applyContent(); // 刚同步到的新内容如果还等着，先换上再比版本
-  if (recordsNeedNewerContent(file)) {
+  if (Records.needNewerContent(file)) {
     if (!last) return "newer";
     return say(`这个文件是按更新的训练内容（版本 ${file.contentVersion}）导出的，现在同步不到那一版，稍后再导入`);
   }
-  const result = mergeRecords(data, file);
+  const result = Records.merge(data, file);
   saveData();
   badges();
   postMenu();
@@ -394,7 +379,7 @@ function importRecords(text, last) {
     const added = pickedIds(set.id).filter((id) => !rec.order.includes(id));
     if (added.length) restore({ ...rec, order: [...rec.order, ...shuffle(added)] });
   }
-  say(recordsSummary(result));
+  say(Records.summary(result));
 }
 
 // ---------- 给外壳调用 ----------
