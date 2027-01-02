@@ -21,6 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
   var switching = false  // 正在切换模式：这期间旧窗口失去焦点不算「收起」
   var groups: [[String: Any]] = []
   var favCount = 0, reviewCount = 0 // 「收藏的句子」「需要复习」里各有几句
+  var contentVersion = 0            // 正在用的训练内容的版本
+  var contentNote = "还没检查过更新" // 上一次检查更新的结果，显示在菜单里
+  var checking = false
+  var pageReady = false             // 页面加载完了（收到它发来的第一条消息）
   var currentTitle = ""
   var previousSource: TISInputSource?
   var menuOpen = false
@@ -73,16 +77,134 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
   // ---------- 窗口 ----------
   func buildWeb() {
     let config = WKWebViewConfiguration()
-    // state：上次练到哪（每次按键都存）；data：练习记录（结算时才存）
+    // 页面启动前注入三样：内容库、学习记录（data，结算和收藏时存）、练习现场（state，每次按键都存）
     let state = defaults.string(forKey: "state") ?? "{}"
     let data = defaults.string(forKey: "data") ?? "{}"
     config.userContentController.addUserScript(WKUserScript(
-      source: "window.SAVED = \(state); window.DATA = \(data); window.MODE = '\(isWindow ? "window" : "mini")';",
+      source: "window.CONTENT = \(loadContent()); window.DATA = \(data); window.SAVED = \(state); window.MODE = '\(isWindow ? "window" : "mini")';",
       injectionTime: .atDocumentStart, forMainFrameOnly: true))
     config.userContentController.add(self, name: "app")
     web = WKWebView(frame: .zero, configuration: config)
     let res = Bundle.main.resourceURL!
     web.loadFileURL(res.appendingPathComponent("kaiwa.html"), allowingReadAccessTo: res)
+  }
+
+  // ---------- 训练内容 ----------
+  // 网页版的 content.json 是唯一的标准库。程序里带一份当初始内容，之后在后台从网页版同步：
+  // 启动时、叫出窗口时（离上次超过 6 小时）、菜单里手动检查。失败就接着用手头的，不打扰。
+  // 想换地址（比如指到预览环境）：defaults write <程序标识> contentSource <网址>
+  var contentSource: URL {
+    URL(string: defaults.string(forKey: "contentSource") ?? "https://happy-learn-park.pages.dev/games/nihongo/content.json")!
+  }
+  // 同步下来的那份存在这里
+  var downloadedContent: URL {
+    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent(Bundle.main.bundleIdentifier ?? "Kaiwa").appendingPathComponent("content.json")
+  }
+  // 整个请求最多等 10 秒
+  lazy var contentSession: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 10
+    config.timeoutIntervalForResource = 10
+    return URLSession(configuration: config)
+  }()
+
+  // 检查一份内容库能不能用；能用就返回版本号和重新整理过的 JSON 文字。
+  // 外面来的内容不直接信：结构要对得上，句子 id 要是 UUID，对话 id 只能是字母数字（它们会写进页面的属性里）
+  func parseContent(_ data: Data) -> (version: Int, json: String)? {
+    let text = { (v: Any?) -> Bool in (v as? String)?.isEmpty == false }
+    guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let version = obj["version"] as? Int, version >= 1,
+          let groups = obj["groups"] as? [[String: Any]], !groups.isEmpty,
+          obj["variants"] is [[String]] else { return nil }
+    for g in groups {
+      guard text(g["name"]), let scenes = g["scenes"] as? [[String: Any]] else { return nil }
+      for s in scenes {
+        guard text(s["name"]), text(s["icon"]), let dialogues = s["dialogues"] as? [[String: Any]] else { return nil }
+        for d in dialogues {
+          guard let id = d["id"] as? String, id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil,
+                text(d["title"]), let lines = d["lines"] as? [[String: Any]], !lines.isEmpty else { return nil }
+          for l in lines {
+            guard let lineID = l["id"] as? String, UUID(uuidString: lineID) != nil,
+                  text(l["who"]), text(l["ja"]), text(l["zh"]) else { return nil }
+          }
+        }
+      }
+    }
+    guard let out = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
+    return (version, String(decoding: out, as: UTF8.self))
+  }
+
+  // 启动时用哪一份：程序里带的和同步下来的，取版本号大的
+  func loadContent() -> String {
+    let bundled = Bundle.main.resourceURL!.appendingPathComponent("content.json")
+    let found = [bundled, downloadedContent].compactMap { (try? Data(contentsOf: $0)).flatMap(parseContent) }
+    let best = found.max { $0.version < $1.version }! // 程序里带的那份一定在、一定能用
+    contentVersion = best.version
+    return best.json
+  }
+
+  // 在后台查一次有没有更新的内容。manual：用户从菜单点的，结果要告诉他。
+  // 页面加载完之前不查：新内容要交给页面，它还没好的话交不出去（启动时的那一次在页面就绪时发起）
+  func checkContent(manual: Bool = false) {
+    if checking || !pageReady { return }
+    checking = true
+    var request = URLRequest(url: contentSource)
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+    // 服务器上那份如果就是我们已经拿过的，让它回一句「没变」就行，不用重发。
+    // 记下的标记只在手头的内容不比它旧时才用（同步下来的文件被删掉之后要能重新拿）
+    if let tag = defaults.string(forKey: "contentETag"), defaults.integer(forKey: "contentETagVersion") <= contentVersion {
+      request.setValue(tag, forHTTPHeaderField: "If-None-Match")
+    }
+    contentSession.dataTask(with: request) { data, response, error in
+      DispatchQueue.main.async { self.contentChecked(data, response as? HTTPURLResponse, error, manual: manual) }
+    }.resume()
+  }
+
+  func contentChecked(_ data: Data?, _ response: HTTPURLResponse?, _ error: Error?, manual: Bool) {
+    checking = false
+    var reached = false // 连上了服务器并拿到了明确的答复
+    let result: String
+    if let error {
+      result = "没连上：\(error.localizedDescription)"
+    } else if response?.statusCode == 304 {
+      reached = true
+      result = "已是最新"
+    } else if response?.statusCode == 200, let data, let content = parseContent(data) {
+      reached = true
+      if let tag = response?.value(forHTTPHeaderField: "ETag") {
+        defaults.set(tag, forKey: "contentETag")
+        defaults.set(content.version, forKey: "contentETagVersion")
+      }
+      if content.version > contentVersion { // 只往新的换，不降级
+        contentVersion = content.version
+        let dir = downloadedContent.deletingLastPathComponent()
+        do {
+          try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+          try Data(content.json.utf8).write(to: downloadedContent, options: .atomic) // 先写临时文件再替换
+          result = "更新到了版本 \(content.version)"
+        } catch {
+          result = "更新到了版本 \(content.version)，但没能存下来，下次启动还要重新拿：\(error.localizedDescription)"
+        }
+        web.evaluateJavaScript("kaiwa.content(\(content.json))") { _, error in
+          if let error { NSLog("Kaiwa: 新内容没能交给页面：\((error as NSError).userInfo["WKJavaScriptExceptionMessage"] ?? error.localizedDescription)") }
+        }
+      } else {
+        result = "已是最新"
+      }
+    } else if response?.statusCode == 200 {
+      result = "拿到的内容格式不对，没有使用"
+    } else {
+      result = "没拿到：服务器返回 \(response?.statusCode ?? 0)"
+    }
+    if reached { defaults.set(Date(), forKey: "contentChecked") }
+    let time = DateFormatter()
+    time.dateFormat = "M月d日 HH:mm"
+    contentNote = "\(time.string(from: Date())) \(result)"
+    NSLog("Kaiwa: 检查内容更新：\(result)（正在用版本 \(contentVersion)）")
+    if manual, let arg = try? JSONSerialization.data(withJSONObject: ["内容版本 \(contentVersion) · \(result)"]) {
+      web.evaluateJavaScript("kaiwa.note(\(String(decoding: arg, as: UTF8.self))[0])")
+    }
   }
 
   func buildPanel() {
@@ -132,6 +254,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     active.makeFirstResponder(web)
     web.evaluateJavaScript("window.kaiwa && kaiwa.focus()")
     enterJapanese()
+    // 程序常驻，只在启动时检查不够：叫出窗口时，离上次检查超过 6 小时就再查一次
+    let last = defaults.object(forKey: "contentChecked") as? Date
+    if pageReady, last == nil || Date().timeIntervalSince(last!) > 6 * 3600 { checkContent() }
   }
 
   func hide(_ w: NSWindow) {
@@ -274,6 +399,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
       menu.addItem(withTitle: "字号", action: nil, keyEquivalent: "").submenu = size
     }
     add(menu, toggleTitle, #selector(toggleMode), nil)
+    menu.addItem(.separator())
+    menu.addItem(withTitle: "内容版本 \(contentVersion) · \(contentNote)", action: nil, keyEquivalent: "")
+    add(menu, "检查内容更新", #selector(checkContentFromMenu), nil)
+    menu.addItem(.separator())
     add(menu, "收起（⌃⌥J）", #selector(hideFromMenu), nil)
     add(menu, "退出", #selector(quit), nil)
     menuOpen = true
@@ -305,6 +434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
   }
   @objc func hideFromMenu() { hide(active) }
   @objc func toggleMode() { setMode(window: !isWindow) }
+  @objc func checkContentFromMenu() { checkContent(manual: true) }
   @objc func quit() { NSApp.terminate(nil) }
 
   // ---------- 网页发来的消息 ----------
@@ -315,13 +445,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     case "toggle": toggleMode()
     case "menu":
       groups = body["groups"] as? [[String: Any]] ?? []
+      if !pageReady { // 页面发来的第一条消息：它加载完了，可以做启动时的那次内容检查
+        pageReady = true
+        checkContent()
+      }
       favCount = body["fav"] as? Int ?? 0
       reviewCount = body["review"] as? Int ?? 0
       web.evaluateJavaScript("kaiwa.fontSize(\(fontSize))")
       updateFlip()
-    case "state", "data":
+    case "state", "data": // 消息里同名的那一项就是要存的内容
       if type == "state" { currentTitle = body["title"] as? String ?? "" }
-      if let json = try? JSONSerialization.data(withJSONObject: body) {
+      if let value = body[type], let json = try? JSONSerialization.data(withJSONObject: value) {
         defaults.set(String(decoding: json, as: UTF8.self), forKey: type)
       }
     default: break

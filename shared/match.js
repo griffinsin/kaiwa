@@ -1,12 +1,18 @@
-// 日语会话打字的公共部分：句子结构、比对、日文渲染。不碰页面元素。
+// 日语会话打字的公共部分：内容库的索引、句子结构、比对、日文渲染。不碰页面元素。
 // 网页版（game.js）直接用；Mac 小窗程序 Kaiwa（独立仓库）用脚本同步一份过去。改规则只改这里。
-// 依赖：romaji.js、dialogues.js、variants.js
+// 依赖：romaji.js。用之前先 setContent(内容库)
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-// 场景分组的显示顺序；「下一段」也按这个顺序走
-const GROUPS = ["吃喝购物", "预约与看病", "生活办事", "出行住宿", "住房与上门", "公司", "日常聊天"];
-const ORDERED = GROUPS.flatMap((g) => SCENES.filter((s) => s.group === g));
-const ALL = ORDERED.flatMap((s) => s.dialogues.map((d) => ({ ...d, scene: s })));
+// ---------- 内容库（content.json，格式见 docs/NIHONGO.md 第 6 节） ----------
+// CONTENT：内容库原样；ALL：所有对话，按文件里的先后，「下一段」也按这个顺序走；
+// FIND：句子 id → { d: 所在对话, i: 第几句 }。收藏、复习都只存句子 id
+let CONTENT = null, ALL = [], FIND = {};
+function setContent(content) {
+  CONTENT = content;
+  ALL = content.groups.flatMap((g) => g.scenes.flatMap((s) => s.dialogues.map((d) => ({ ...d, scene: s }))));
+  FIND = {};
+  ALL.forEach((d) => d.lines.forEach((l, i) => (FIND[l.id] = { d, i })));
+}
 const IGNORE = /[\s　。、，,．.？！?!「」『』（）()・…～〜]/;
 
 // ---------- 一句的结构：词（提示用） ----------
@@ -74,7 +80,8 @@ function prepare(ja) {
 }
 
 // 从头比对：返回 { matched: 已对上的 token 数（content 下标）, bad: 原始输入里第一个错字的位置或 -1, complete, used }
-//   汉字词打汉字或假名都算对；原句写假名的地方，打 KANA_VARIANTS 里的常见汉字写法也算对（used 记下用了哪些）
+//   汉字词打汉字或假名都算对；原句写假名的地方，打内容库 variants 里的常见汉字写法也算对（used 记下用了哪些）
+//   variants 每行：[原句里的假名, 输入法常给的写法, 提示里显示的假名词, 提示里显示的汉字词]，后两项省略时用前两项
 function check(p, raw) {
   // 去掉空格标点，同时记住每个字在原始输入里的位置
   const chars = [], at = [];
@@ -101,7 +108,7 @@ function check(p, raw) {
     if (alts.some((a) => a.startsWith(rest))) return out({ matched: k, bad: -1, complete: false }); // 正在打这个词
     if (!t.ruby) {
       const ahead = kanaAhead(k);
-      const cands = KANA_VARIANTS.filter(([kana]) => ahead.startsWith(kana));
+      const cands = CONTENT.variants.filter(([kana]) => ahead.startsWith(kana));
       const v = cands.filter(([, form]) => rest.startsWith(form)).sort((a, b) => b[1].length - a[1].length)[0];
       if (v) {
         used.push(v);
