@@ -388,6 +388,12 @@ function importRecords(text, last) {
   saveData();
   badges();
   postMenu();
+  // 正在练收藏或复习时，这一轮的句子是进来那一刻定下的：把新导入的接在后面，已经打的不动
+  if (!set.d && !finished) {
+    const rec = snapshot();
+    const added = pickedIds(set.id).filter((id) => !rec.order.includes(id));
+    if (added.length) restore({ ...rec, order: [...rec.order, ...shuffle(added)] });
+  }
   say(recordsSummary(result));
 }
 
