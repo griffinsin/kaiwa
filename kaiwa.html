@@ -58,7 +58,9 @@
     .ln .ctx { font-size: 12px; line-height: 1.6; color: var(--soft); }
     .ln .zh { display: none; font-size: 13px; line-height: 1.5; color: var(--soft); }
     .ln.cur .zh, body.zh-all .ln .zh { display: block; }
-    body.window #row { padding: 13px 30px; border-top: 1px solid var(--rule); }
+    body.window #row { padding: 13px 30px; border-top: 1px solid var(--rule); flex-wrap: wrap; }
+    /* 右边那句话太长（比如导入的结果）就换到输入行下面，整句显示；小窗只有两行，放不下时截断，悬停看全文 */
+    body.window #hint { max-width: 100%; white-space: normal; }
     #in::placeholder { color: var(--soft); }
 
     /* 结算：接在整段对话后面 */
@@ -86,6 +88,7 @@
   </div>
   <script src="romaji.js"></script>
   <script src="match.js"></script>
+  <script src="records.js"></script>
   <script src="kaiwa.js"></script>
 </body>
 </html>

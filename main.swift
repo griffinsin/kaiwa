@@ -3,6 +3,7 @@
 // 这里只管窗口、全局快捷键、输入法切换、菜单和保存状态。
 import AppKit
 import Carbon.HIToolbox
+import UniformTypeIdentifiers
 import WebKit
 
 let japaneseSourceID = "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese"
@@ -24,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
   var contentVersion = 0            // 正在用的训练内容的版本
   var contentNote = "还没检查过更新" // 上一次检查更新的结果，显示在菜单里
   var checking = false
+  var afterCheck: [() -> Void] = []  // 这次内容检查结束后要接着做的事
+  var dialogOpen = false            // 正开着存文件、选文件的对话框：这期间小窗失去焦点不算「收起」
   var pageReady = false             // 页面加载完了（收到它发来的第一条消息）
   var currentTitle = ""
   var previousSource: TISInputSource?
@@ -58,7 +61,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
   // 顶部菜单：退出，拷贝粘贴的快捷键，切换模式
   func buildMainMenu() {
-    let main = NSMenu(), appMenu = NSMenu(), edit = NSMenu(title: "编辑"), win = NSMenu(title: "窗口")
+    let main = NSMenu(), appMenu = NSMenu(), file = NSMenu(title: "文件"), edit = NSMenu(title: "编辑"), win = NSMenu(title: "窗口")
+    add(file, "导出学习记录…", #selector(exportRecords), nil)
+    add(file, "导入学习记录…", #selector(importRecords), nil)
     add(appMenu, "退出 Kaiwa", #selector(quit), nil).keyEquivalent = "q"
     for (title, action, key) in [("撤销", Selector(("undo:")), "z"), ("剪切", #selector(NSText.cut(_:)), "x"),
                                  ("拷贝", #selector(NSText.copy(_:)), "c"), ("粘贴", #selector(NSText.paste(_:)), "v"),
@@ -66,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
       edit.addItem(withTitle: title, action: action, keyEquivalent: key)
     }
     main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = appMenu
+    main.addItem(withTitle: "文件", action: nil, keyEquivalent: "").submenu = file
     main.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
     // ⌘↩ 不设成菜单快捷键：由网页接收，这样输入法变换中按下不会切换
     modeItem = add(win, toggleTitle, #selector(toggleMode), nil)
@@ -146,7 +152,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
   // 在后台查一次有没有更新的内容。manual：用户从菜单点的，结果要告诉他。
   // 页面加载完之前不查：新内容要交给页面，它还没好的话交不出去（启动时的那一次在页面就绪时发起）
-  func checkContent(manual: Bool = false) {
+  // then：这次检查结束后（不管成没成）要接着做的事；正好有一次检查在进行，就等那一次
+  func checkContent(manual: Bool = false, then: (() -> Void)? = nil) {
+    if let then { afterCheck.append(then) }
     if checking || !pageReady { return }
     checking = true
     var request = URLRequest(url: contentSource)
@@ -202,8 +210,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     time.dateFormat = "M月d日 HH:mm"
     contentNote = "\(time.string(from: Date())) \(result)"
     NSLog("Kaiwa: 检查内容更新：\(result)（正在用版本 \(contentVersion)）")
-    if manual, let arg = try? JSONSerialization.data(withJSONObject: ["内容版本 \(contentVersion) · \(result)"]) {
-      web.evaluateJavaScript("kaiwa.note(\(String(decoding: arg, as: UTF8.self))[0])")
+    if manual { note("内容版本 \(contentVersion) · \(result)") }
+    let todo = afterCheck
+    afterCheck = []
+    todo.forEach { $0() }
+  }
+
+  // 把一段文字写成页面脚本里的字符串
+  func literal(_ text: String) -> String {
+    let data = try! JSONSerialization.data(withJSONObject: [text])
+    return "\(String(decoding: data, as: UTF8.self))[0]"
+  }
+  // 在输入行右边显示一句话，开始打字就收起
+  func note(_ text: String) { web.evaluateJavaScript("kaiwa.note(\(literal(text)))") }
+
+  // ---------- 学习记录的导出和导入 ----------
+  // 规则在页面那边（records.js，和网页版共用）；这里只管对话框和读写文件
+  func runPanel(_ panel: NSSavePanel, then: (URL) -> Void) {
+    dialogOpen = true
+    NSApp.activate(ignoringOtherApps: true) // 小窗平时不激活本程序，对话框要激活了才会到前面
+    let ok = panel.runModal() == .OK
+    dialogOpen = false
+    show()
+    if ok, let url = panel.url { then(url) }
+  }
+
+  @objc func exportRecords() {
+    web.evaluateJavaScript("kaiwa.recordsForExport()") { value, _ in
+      guard let info = value as? [String: String], let name = info["name"], let text = info["text"] else { return }
+      let panel = NSSavePanel()
+      panel.nameFieldStringValue = name
+      panel.allowedContentTypes = [.json]
+      self.runPanel(panel) { url in
+        do {
+          try Data(text.utf8).write(to: url, options: .atomic)
+          self.note("已导出到 \(url.lastPathComponent)：\(info["summary"] ?? "")")
+        } catch {
+          self.note("没能导出：\(error.localizedDescription)")
+        }
+      }
+    }
+  }
+
+  @objc func importRecords() {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.json]
+    panel.allowsMultipleSelection = false
+    runPanel(panel) { url in
+      guard let text = try? String(contentsOf: url, encoding: .utf8) else { return note("读不了这个文件") }
+      importText(text, last: false)
+    }
+  }
+  // 文件如果是按更新的内容导出的，页面会回一句 newer：先同步一次内容，再导一次；还不行就由页面说明
+  func importText(_ text: String, last: Bool) {
+    web.evaluateJavaScript("kaiwa.importRecords(\(literal(text)), \(last))") { value, _ in
+      if value as? String == "newer", !last { self.checkContent(then: { self.importText(text, last: true) }) }
     }
   }
 
@@ -297,7 +358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
   // 失去焦点：小窗收起；普通窗口留着，只把输入法换回去
   func windowDidResignKey(_ note: Notification) {
-    if menuOpen || switching { return }
+    if menuOpen || switching || dialogOpen { return }
     if note.object as? NSWindow === panel { hide(panel) } else { restoreSource() }
   }
 
@@ -402,6 +463,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     menu.addItem(.separator())
     menu.addItem(withTitle: "内容版本 \(contentVersion) · \(contentNote)", action: nil, keyEquivalent: "")
     add(menu, "检查内容更新", #selector(checkContentFromMenu), nil)
+    add(menu, "导出学习记录…", #selector(exportRecords), nil)
+    add(menu, "导入学习记录…", #selector(importRecords), nil)
     menu.addItem(.separator())
     add(menu, "收起（⌃⌥J）", #selector(hideFromMenu), nil)
     add(menu, "退出", #selector(quit), nil)

@@ -229,6 +229,7 @@ function render() {
   const w = hintOn ? p.words[wi] : null;
   // 输入行右边：罗马字提示；小窗里还用来显示中文意思（普通窗口里中文在句子下面）；都没有时显示 flash
   $("hint").textContent = finished ? "" : zhOn && mode === "mini" ? zh : w ? w.romaji : flash;
+  $("hint").title = $("hint").textContent;
   document.body.classList.toggle("zh-all", zhOn);
 
   // 小窗的例句行
@@ -363,6 +364,33 @@ function setMode(m) {
   reveal();
 }
 
+// ---------- 学习记录的导出和导入 ----------
+// 规则在 records.js，和网页版共用。选文件、读写文件由外壳做，这边只出内容、收内容
+function recordsForExport() {
+  const file = exportRecords(data);
+  const n = (o) => Object.keys(o).length;
+  return { name: recordsFileName(), text: JSON.stringify(file, null, 1),
+    summary: `收藏 ${n(file.favs)} 句，需要复习 ${n(file.review)} 句，练过的对话 ${n(file.progress)} 段` };
+}
+// 返回 "newer" 表示文件是按更新的内容导出的：外壳会先去同步内容，再带着 last 调一次
+function importRecords(text, last) {
+  const say = (msg) => { flash = msg; render(); };
+  let file;
+  try { file = JSON.parse(text); } catch { return say("这不是学习记录的导出文件"); }
+  const problem = recordsFileProblem(file);
+  if (problem) return say(problem);
+  applyContent(); // 刚同步到的新内容如果还等着，先换上再比版本
+  if (recordsNeedNewerContent(file)) {
+    if (!last) return "newer";
+    return say(`这个文件是按更新的训练内容（版本 ${file.contentVersion}）导出的，现在同步不到那一版，稍后再导入`);
+  }
+  const result = mergeRecords(data, file);
+  saveData();
+  badges();
+  postMenu();
+  say(recordsSummary(result));
+}
+
 // ---------- 给外壳调用 ----------
 // 切换模式时网页要离开原来的窗口，WebKit 会丢掉输入行的光标，回来后变成全选。
 // 所以离开前由外壳调 keepCaret 记下光标，回来后 focus 时放回去
@@ -377,6 +405,8 @@ window.kaiwa = {
   open,
   content: receiveContent,                          // 外壳拿到了更新的内容库
   note: (text) => { flash = text; render(); },      // 外壳有一句话要告诉用户
+  recordsForExport,
+  importRecords,
   mode: setMode,
   flip: (on) => document.body.classList.toggle("flip", on), // 小窗：例句换到输入行下面
   fontSize: (px) => { document.documentElement.style.setProperty("--fs", `${px}px`); render(); }, // 小窗的字号
